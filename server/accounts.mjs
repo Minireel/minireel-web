@@ -116,7 +116,7 @@ export async function openAccounts({path='minireel.sqlite',origin='http://127.0.
         || (k==='dmSize' && typeof v==='number' && v>=.7 && v<=1.6)
         || (k==='dmSpeed' && typeof v==='number' && v>=.6 && v<=1.8)
         || (k==='dmOpacity' && typeof v==='number' && v>=.2 && v<=1)
-        || (k==='theme' && ['dark','light'].includes(v)) || (k==='quality' && ['4K 臻彩','1080P','720P'].includes(v))
+        || (k==='theme' && ['dark','light'].includes(v)) || (k==='quality' && ['1080P','720P'].includes(v))
         || (k==='playbackRate' && typeof v==='number' && v>=.25 && v<=3)
         || (k==='volume' && typeof v==='number' && v>=0 && v<=1)) out[k]=v;
       else err(400,'无效的观影偏好');

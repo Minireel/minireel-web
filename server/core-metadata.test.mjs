@@ -26,6 +26,29 @@ const call=async(handle,url,method='GET')=>{
   return {handled,status,data};
 };
 
+test('seasons returns other playable seasons in order, enriching quick rows only once',async t=>{
+  const {calls,coreUrl}=await mock(t,x=>x.action==='seasons'?rpc({items:[
+    {...card,current:true,number:2},
+    {...card,id:OTHER,number:3,title:'第三季'},
+    {id:'101',number:1,episodes:12},
+    {id:'101',number:1,episodes:12},
+    {id:'102',number:4,episodes:0},
+    {id:'103',number:5,upcoming:true},
+  ]}):rpc({items:[{...card,id:'101',title:'第一季'}]}));
+  const handle=await loadCatalog({coreUrl,coverOrigins:'https://images.example.test'});
+  const path='/api/catalog/seasons?id='+ID;
+  assert.equal((await call(handle,'/api/catalog/seasons?id=bad')).status,400);
+  const {data}=await call(handle,path);
+  assert.deepEqual(data.dramas.map(d=>[d.id,d.title,d.seasonNumber,d.totalEpisodes]),
+    [['101','第一季',1,12],[OTHER,'第三季',3,3]]);
+  assert.doesNotMatch(JSON.stringify(data),/never-forward|not-public/);
+  assert.deepEqual((await call(handle,path)).data,data);
+  assert.deepEqual(calls.map(x=>x.data),[
+    {action:'seasons',params:{id:ID,quick:true}},
+    {action:'book.multi_detail',params:{ids:['101']}},
+  ]);
+});
+
 test('official metadata shapes, stable pagination, trusted image allowlist, no Core playback',async t=>{
   const {calls,coreUrl}=await mock(t,(x)=>{
     switch(x.action){
@@ -49,6 +72,12 @@ test('official metadata shapes, stable pagination, trusted image allowlist, no C
   assert.equal(next.data.dramas[0].id,OTHER);assert.equal(next.data.dramas[0].coverUrl,undefined);
   assert.deepEqual(calls.at(-1).data.params,{channel:'16',offset:20,cell:'recommend-cell',session:'raw-session'});
   assert.equal((await call(handle,'/api/catalog/recommendations?offset=128')).status,400);
+  const filterIds=OTHER+','+ID;
+  await call(handle,'/api/catalog/recommendations?offset=20&filterIds='+filterIds);
+  assert.deepEqual(calls.at(-1).data.params,{channel:'16',offset:20,cell:'recommend-cell',session:'raw-session',filterIds});
+  await call(handle,'/api/catalog/recommendations?offset=0&filterIds='+filterIds);
+  assert.deepEqual(calls.at(-1).data.params,{channel:'16',offset:0,cell:'',session:'',filterIds});
+  assert.equal((await call(handle,'/api/catalog/recommendations?filterIds=bad')).status,400);
   assert.equal((await call(handle,'/api/catalog/ranks?board=hot')).data.dramas[0].sourceRank,1);
   assert.equal((await call(handle,'/api/catalog/ranks?board=rating')).status,404);
   const opts=await call(handle,'/api/catalog/category-options?type=all');

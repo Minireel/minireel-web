@@ -60,6 +60,7 @@ export interface Drama {
   format: DramaFormat;
   genres: string[];
   playCount?: number;
+  seasonNumber?: number;
   tags: string[];
   year: number;
   totalEpisodes: number;

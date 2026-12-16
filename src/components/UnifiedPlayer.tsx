@@ -1,6 +1,6 @@
 import {DanmakuLayer, DanmakuSettings} from './Danmaku';
 import { RoomDiscussion } from './RoomDiscussion';
-import { canPlayEpisode, preferredEpisode } from '../hooks/useCatalog';
+import { canPlayEpisode, preferredEpisode, catalogPath, useCoreCatalogPage } from '../hooks/useCatalog';
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
@@ -36,7 +36,7 @@ import {
 } from '../data/dramas';
 import { CinemaPrefs, WatchRecord } from '../hooks/useCinemaState';
 import { CinemaPoster } from './CinemaPoster';
-import { getPlaybackSource, isDemoMedia, type MediaSource } from '../data/coreMedia';
+import { getPlaybackSource, QUALITIES, isDemoMedia, type MediaSource } from '../data/coreMedia';
 
 interface UnifiedPlayerProps {
   wheelEnabled: boolean;
@@ -44,6 +44,7 @@ interface UnifiedPlayerProps {
   episode: number;
   queue: Drama[];
   moreRecommendations?: () => void;
+  homeFeed: boolean;
   feedStatus?: string;
   backLabel?: string;
   onBack?: () => void;
@@ -62,7 +63,7 @@ interface UnifiedPlayerProps {
   onToast: (message: string) => void;
 }
 
-type DrawerTab = 'episodes' | 'comments' | 'recommend';
+type DrawerTab = 'seasons' | 'episodes' | 'comments' | 'recommend';
 
 function EpisodeRanges({ranges,index,select}:{ranges:{label:string}[];index:number;select:(index:number)=>void}) {
   const strip=useRef<HTMLDivElement>(null);
@@ -93,7 +94,7 @@ export const UnifiedPlayer: React.FC<UnifiedPlayerProps> = ({
   wheelEnabled,
   drama,
   episode,
-  queue, moreRecommendations, feedStatus,
+  queue, homeFeed, moreRecommendations, feedStatus,
   backLabel,
   onBack,
   onSelectDrama,
@@ -125,7 +126,7 @@ export const UnifiedPlayer: React.FC<UnifiedPlayerProps> = ({
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('episodes');
   const [cleanMode, setCleanMode] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [showSpeedMenu, setShowSpeedMenu] = useState(false);
+  const [menu, setMenu] = useState<'speed' | 'quality' | null>(null);
   const [showVolumeSlider, setShowVolumeSlider] = useState(false);
   const [hoverProgress, setHoverProgress] = useState<number | null>(null);
 
@@ -143,7 +144,9 @@ export const UnifiedPlayer: React.FC<UnifiedPlayerProps> = ({
   const [retry, setRetry] = useState(0);
   const [media, setMedia] = useState<{ key: string; source: MediaSource | null }>();
   const [playbackError, setPlaybackError] = useState<string>();
-  const playKey = drama.id + ':' + episode + ':' + retry;
+  const episodeKey = drama.id + ':' + episode;
+  const playKey = episodeKey + ':' + retry + ':' + prefs.quality;
+  const resume = useRef<{ episodeKey: string; time: number; paused: boolean } | null>(null);
   const source = media?.key === playKey ? media.source : null;
   const selectedPlayable = canPlayEpisode(drama, episode);
   const upcomingPlayable = canPlayEpisode(drama, episode + 1);
@@ -154,7 +157,7 @@ export const UnifiedPlayer: React.FC<UnifiedPlayerProps> = ({
   const [idle,setIdle]=useState(false);
   const bar=useRef<HTMLDivElement>(null);
   const hideTimer=useRef<number>(0);
-  const hidden=isPlaying && idle && !dmOpen && !showSpeedMenu && !showVolumeSlider && !isBuffering;
+  const hidden=isPlaying && idle && !dmOpen && !menu && !showVolumeSlider && !isBuffering;
   const wake=useCallback(()=>{
     clearTimeout(hideTimer.current);
     setIdle(false);
@@ -163,11 +166,11 @@ export const UnifiedPlayer: React.FC<UnifiedPlayerProps> = ({
   useEffect(()=>{
     wake();
     return ()=>clearTimeout(hideTimer.current);
-  },[wake,isPlaying,dmOpen,showSpeedMenu,playKey]);
+  },[wake,isPlaying,dmOpen,menu,playKey]);
   useEffect(()=>{
     const close=(e:Event)=>{
       if(e instanceof KeyboardEvent ? e.key==='Escape' : !bar.current?.contains(e.target as Node)){
-        setDmOpen(false);setShowSpeedMenu(false);
+        setDmOpen(false);setMenu(null);
       }
     };
     document.addEventListener('pointerdown',close);
@@ -211,6 +214,7 @@ export const UnifiedPlayer: React.FC<UnifiedPlayerProps> = ({
 
   useEffect(() => {
     const controller = new AbortController();
+    if (resume.current?.episodeKey !== episodeKey) resume.current = null;
     videoRef.current?.pause();
     setIsPlaying(false);
     setIsBuffering(true);
@@ -226,7 +230,7 @@ export const UnifiedPlayer: React.FC<UnifiedPlayerProps> = ({
       setPlaybackError('此集暂无可用片源');
       return;
     }
-    void getPlaybackSource(drama.id, episode, controller.signal)
+    void getPlaybackSource(drama.id, episode, prefs.quality, controller.signal)
       .then((address) => {
         if (controller.signal.aborted) return;
         if (address && !document.createElement('video').canPlayType(address.mimeType)) {
@@ -247,7 +251,7 @@ export const UnifiedPlayer: React.FC<UnifiedPlayerProps> = ({
         }
       });
     return () => controller.abort();
-  }, [drama.id, episode, playKey, selectedPlayable]);
+  }, [drama.id, episode, episodeKey, playKey, prefs.quality, selectedPlayable]);
 
   useEffect(() => {
     const v = videoRef.current;
@@ -281,8 +285,27 @@ export const UnifiedPlayer: React.FC<UnifiedPlayerProps> = ({
     }
   }, [playbackError, selectedPlayable]);
 
+  const atFeedEnd = homeFeed && currentIndex === queue.length - 1;
+  const prefetched = useRef<string | null>(null);
+  const advanceFrom = useRef<string | null>(null);
+  useEffect(() => {
+    if (!atFeedEnd || !moreRecommendations || feedStatus === 'error' || prefetched.current === drama.id) return;
+    prefetched.current = drama.id;
+    if (feedStatus !== 'loading') moreRecommendations();
+  }, [atFeedEnd, drama.id, feedStatus, moreRecommendations]);
+
   const switchDramaByOffset = useCallback(
     (delta: 1 | -1) => {
+      advanceFrom.current = null;
+      if (delta === 1 && atFeedEnd) {
+        if (!moreRecommendations) {
+          onToast('暂无更多推荐');
+          return;
+        }
+        advanceFrom.current = episodeKey;
+        if (feedStatus !== 'loading') moreRecommendations();
+        return;
+      }
       if (queue.length <= 1) return;
       const nextIdx = (currentIndex + delta + queue.length) % queue.length;
       setSlideDirection(delta);
@@ -290,8 +313,20 @@ export const UnifiedPlayer: React.FC<UnifiedPlayerProps> = ({
       const rec = history[target.id];
       onSelectDrama(target.id, preferredEpisode(target, rec?.episode ?? 1) ?? 1);
     },
-    [queue, currentIndex, history, onSelectDrama]
+    [queue, currentIndex, history, onSelectDrama, atFeedEnd, moreRecommendations, feedStatus, episodeKey, onToast]
   );
+
+  useEffect(() => {
+    if (!advanceFrom.current) return;
+    if (!homeFeed || advanceFrom.current !== episodeKey) {
+      advanceFrom.current = null;
+      return;
+    }
+    if (feedStatus === 'loading') return;
+    advanceFrom.current = null;
+    if (!atFeedEnd) switchDramaByOffset(1);
+    else onToast(feedStatus === 'error' ? '推荐加载失败，请向下重试' : '暂时没有新推荐');
+  }, [homeFeed, episodeKey, feedStatus, atFeedEnd, switchDramaByOffset, onToast]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -368,6 +403,10 @@ export const UnifiedPlayer: React.FC<UnifiedPlayerProps> = ({
     [customComments, drama.comments]
   );
 
+  const showSeasons = drawerTab === 'seasons';
+  const seasons = useCoreCatalogPage(
+    wide && drawerOpen && showSeasons ? catalogPath('seasons', { id: drama.id }) : null
+  );
   const recommendedDramas = useMemo(
     () => queue.filter((d) => d.id !== drama.id),
     [queue, drama.id]
@@ -416,7 +455,7 @@ export const UnifiedPlayer: React.FC<UnifiedPlayerProps> = ({
             exit={{ opacity: 0, y: slideDirection * -20, scale: 0.99 }}
             transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
             onClick={(event)=>{
-              if(dmOpen||showSpeedMenu){setDmOpen(false);setShowSpeedMenu(false);return;}
+              if(dmOpen||menu){setDmOpen(false);setMenu(null);return;}
               if(hidden && 'pointerType' in event.nativeEvent && event.nativeEvent.pointerType==='touch'){wake();return;}
               togglePlay();
             }}
@@ -444,7 +483,16 @@ export const UnifiedPlayer: React.FC<UnifiedPlayerProps> = ({
                   v.playbackRate = prefs.playbackRate;
                   v.volume = Math.max(0, Math.min(1, prefs.volume));
                   const saved = history[drama.id];
-                  if (saved?.episode === episode && saved.progress > 0.02 && saved.progress < 0.94 && Number.isFinite(v.duration)) {
+                  const pending = resume.current;
+                  if (pending?.episodeKey === episodeKey) {
+                    resume.current = null;
+                    v.currentTime = Math.min(pending.time, Number.isFinite(v.duration) ? v.duration : pending.time);
+                    setCurrentTime(v.currentTime);
+                    if (pending.paused) {
+                      setIsBuffering(false);
+                      return;
+                    }
+                  } else if (saved?.episode === episode && saved.progress > 0.02 && saved.progress < 0.94 && Number.isFinite(v.duration)) {
                     v.currentTime = saved.progress * v.duration;
                     setCurrentTime(v.currentTime);
                   }
@@ -491,13 +539,13 @@ export const UnifiedPlayer: React.FC<UnifiedPlayerProps> = ({
               <span>{playbackError}</span>{selectedPlayable && <span className="mt-2 text-xs text-white/70">点击重试</span>}
             </div>}
 
-            <div
+            {!source && <div
               className="pointer-events-none absolute inset-0"
               style={{
                 background:
                   'linear-gradient(180deg, rgba(13,14,18,0.52) 0%, rgba(13,14,18,0.06) 24%, rgba(13,14,18,0.08) 65%, rgba(13,14,18,0.88) 100%)',
               }}
-            />
+            />}
 
             {isDemoMedia && isPlaying && !isBuffering && (
               <div className="pointer-events-none absolute inset-0 overflow-hidden">
@@ -662,7 +710,7 @@ export const UnifiedPlayer: React.FC<UnifiedPlayerProps> = ({
         </div>
 
         {/* Vertical drama switcher */}
-        {!cleanMode && queue.length > 1 && (
+        {!cleanMode && (queue.length > 1 || (homeFeed && moreRecommendations)) && (
           <div className="absolute left-5 top-1/2 -translate-y-1/2 z-20 hidden lg:flex flex-col items-center gap-2 opacity-0 group-hover:opacity-100 transition-opacity duration-300">
             <button
               onClick={() => switchDramaByOffset(-1)}
@@ -672,7 +720,7 @@ export const UnifiedPlayer: React.FC<UnifiedPlayerProps> = ({
               <ChevronUp className="h-5 w-5" />
             </button>
             <span className="text-[10px] tracking-widest text-[#ECEEF2]/45">
-              {currentIndex + 1}/{queue.length}
+              {currentIndex + 1}/{queue.length}{atFeedEnd && feedStatus === 'loading' ? '…' : ''}
             </span>
             <button
               onClick={() => switchDramaByOffset(1)}
@@ -686,7 +734,7 @@ export const UnifiedPlayer: React.FC<UnifiedPlayerProps> = ({
 
         {/* Right Floating Interaction Rail */}
         {!cleanMode && (
-          <div className="absolute right-3 sm:right-5 bottom-24 z-20 flex flex-col items-center gap-2 sm:gap-4">
+          <div className={`absolute right-3 sm:right-5 z-20 flex flex-col items-center gap-2 sm:gap-4 motion-safe:transition-[bottom] duration-200 ease-out ${hidden ? 'bottom-5 group-has-[[role=group]_:focus-visible]:bottom-24' : 'bottom-24'}`}>
             <button aria-label="收藏本剧" aria-pressed={isFavorite}
               onClick={() => {
                 onToggleFavorite(drama.id);
@@ -755,7 +803,7 @@ export const UnifiedPlayer: React.FC<UnifiedPlayerProps> = ({
 
         {/* Bottom-left Drama Identity Overlay (Clean — no redundant episode button) */}
         {!cleanMode && (
-          <div className="absolute left-4 right-20 sm:left-6 bottom-20 z-20 max-w-md md:max-w-lg">
+          <div className={`absolute left-4 right-20 sm:left-6 z-20 max-w-md md:max-w-lg motion-safe:transition-[bottom] duration-200 ease-out ${hidden ? 'bottom-5 group-has-[[role=group]_:focus-visible]:bottom-20' : 'bottom-20'}`}>
             <button
               onClick={() => onOpenDetail(drama.id)}
               className="group/title text-left cursor-pointer"
@@ -830,7 +878,7 @@ export const UnifiedPlayer: React.FC<UnifiedPlayerProps> = ({
           </div>
 
           <div className="flex items-center justify-between gap-1 sm:gap-3">
-            <div className="flex items-center gap-1 sm:gap-3.5">
+            <div className="flex items-center gap-0 sm:gap-3.5">
               <button
                 onClick={togglePlay}
                 disabled={!selectedPlayable}
@@ -845,7 +893,7 @@ export const UnifiedPlayer: React.FC<UnifiedPlayerProps> = ({
               </button>
 
               <button
-                disabled={episode < drama.totalEpisodes ? !upcomingPlayable : queue.length <= 1}
+                disabled={episode < drama.totalEpisodes ? !upcomingPlayable : queue.length <= 1 && !(homeFeed && moreRecommendations)}
                 onClick={() => {
                   if (episode < drama.totalEpisodes) {
                     onSelectEpisode(episode + 1);
@@ -859,7 +907,7 @@ export const UnifiedPlayer: React.FC<UnifiedPlayerProps> = ({
                 <SkipForward className="h-4 w-4 fill-current" />
               </button>
 
-              <span className="hidden min-[420px]:inline whitespace-nowrap text-[10px] sm:text-xs tabular-nums text-[#989EA9]">
+              <span className="hidden min-[500px]:inline whitespace-nowrap text-[10px] sm:text-xs tabular-nums text-[#989EA9]">
                 <span className="text-[#ECEEF2]">{formatDuration(currentTime)}</span>
                 <span className="mx-1 opacity-40">/</span>
                 <span>{formatDuration(duration)}</span>
@@ -868,52 +916,67 @@ export const UnifiedPlayer: React.FC<UnifiedPlayerProps> = ({
 
             <div className="flex items-center gap-0.5 sm:gap-2 md:gap-3">
               <button title="弹幕 (D)" aria-pressed={prefs.danmakuEnabled}
-                className="text-xs rounded-lg px-1.5 py-1 cursor-pointer text-white/55 aria-pressed:text-[#ecd29f] aria-pressed:bg-white/10"
+                className="text-xs rounded-lg px-0.5 sm:px-1.5 py-1 cursor-pointer text-white/55 aria-pressed:text-[#ecd29f] aria-pressed:bg-white/10"
                 onClick={()=>onUpdatePrefs({danmakuEnabled:!prefs.danmakuEnabled})}>弹幕</button>
               <button aria-label="弹幕设置" title="弹幕设置" aria-expanded={dmOpen}
-                onClick={()=>{setDmOpen(x=>!x);setShowSpeedMenu(false)}}
+                onClick={()=>{setDmOpen(x=>!x);setMenu(null)}}
                 className="p-1.5 cursor-pointer text-white/80 hover:text-white"><SlidersHorizontal size={16}/></button>
               {dmOpen && <DanmakuSettings prefs={prefs} update={onUpdatePrefs} status={dmStatus}/>}
 
-              {/* Speed selector */}
-              <div className="relative">
-                <button
-                  onClick={() => {
-                    setDmOpen(false);setShowSpeedMenu((v) => !v);
-                  }}
-                  className="rounded-lg bg-white/[0.06] hover:bg-white/[0.12] px-2.5 py-1 text-xs tabular-nums text-[#E2E6EE] transition-colors cursor-pointer"
-                >
-                  {prefs.playbackRate === 1 ? '倍速' : `${prefs.playbackRate}x`}
-                </button>
-                <AnimatePresence>
-                  {showSpeedMenu && (
-                    <motion.div
-                      initial={{ opacity: 0, y: 8 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, y: 6 }}
-                      className="stage-popover absolute bottom-10 right-0 w-24 rounded-2xl p-1.5 z-30"
+              {(['quality', 'speed'] as const).map(kind => {
+                const quality = kind === 'quality';
+                if (quality && isDemoMedia) return null;
+                const value = quality ? prefs.quality : prefs.playbackRate;
+                const label = quality ? prefs.quality : value === 1 ? '倍速' : value + 'x';
+                return (
+                  <div key={kind} className="relative">
+                    <button
+                      aria-label={(quality ? '清晰度 ' : '播放速度 ') + label}
+                      title={quality ? '优先清晰度' : '播放速度'}
+                      aria-expanded={menu === kind}
+                      onClick={() => {
+                        setDmOpen(false);
+                        setMenu(menu === kind ? null : kind);
+                      }}
+                      className="whitespace-nowrap rounded-lg bg-white/[0.06] hover:bg-white/[0.12] px-1 sm:px-2.5 py-1 text-xs tabular-nums text-[#E2E6EE] transition-colors cursor-pointer"
                     >
-                      {SPEEDS.map((sp) => (
-                        <button
-                          key={sp}
-                          onClick={() => {
-                            onUpdatePrefs({ playbackRate: sp });
-                            setShowSpeedMenu(false);
-                          }}
-                          className={`flex w-full items-center justify-between rounded-xl px-2.5 py-1.5 text-xs tabular-nums transition-colors cursor-pointer ${
-                            prefs.playbackRate === sp
-                              ? 'bg-white/[0.13] text-white font-medium'
-                              : 'text-[#B5BBC7] hover:bg-white/[0.06]'
-                          }`}
+                      {label}
+                    </button>
+                    <AnimatePresence>
+                      {menu === kind && (
+                        <motion.div
+                          initial={{ opacity: 0, y: 8 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={{ opacity: 0, y: 6 }}
+                          className="stage-popover absolute bottom-10 right-0 w-24 rounded-2xl p-1.5 z-30"
                         >
-                          <span>{sp}x</span>
-                          {prefs.playbackRate === sp && <Check className="h-3 w-3" />}
-                        </button>
-                      ))}
-                    </motion.div>
-                  )}
-                </AnimatePresence>
-              </div>
+                          {(quality ? QUALITIES : SPEEDS).map(option => (
+                            <button key={option} aria-pressed={value === option}
+                              onClick={() => {
+                                setMenu(null);
+                                if (value === option) return;
+                                if (typeof option === 'number') {
+                                  onUpdatePrefs({ playbackRate: option });
+                                  return;
+                                }
+                                const v = videoRef.current;
+                                if (v && v.readyState >= 1) {
+                                  resume.current = { episodeKey, time: v.currentTime, paused: v.paused };
+                                }
+                                onUpdatePrefs({ quality: option });
+                              }}
+                              className="flex w-full items-center justify-between rounded-xl px-2.5 py-1.5 text-xs tabular-nums transition-colors cursor-pointer text-[#B5BBC7] hover:bg-white/[0.06] aria-pressed:bg-white/[0.13] aria-pressed:text-white aria-pressed:font-medium"
+                            >
+                              {typeof option === 'number' ? option + 'x' : option}
+                              {value === option && <Check className="h-3 w-3" />}
+                            </button>
+                          ))}
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
+                  </div>
+                );
+              })}
 
               {/* Volume */}
               <div
@@ -1001,6 +1064,7 @@ export const UnifiedPlayer: React.FC<UnifiedPlayerProps> = ({
                       { id: 'episodes', label: '选集' },
                       { id: 'comments', label: isDemoMedia ? '热评' : '剧评' },
                       { id: 'recommend', label: '推荐' },
+                      { id: 'seasons', label: '相关' },
                     ] as const
                   ).map((tab) => {
                     const active = drawerTab === tab.id;
@@ -1037,7 +1101,7 @@ export const UnifiedPlayer: React.FC<UnifiedPlayerProps> = ({
               </div>
 
               {/* Tab Content */}
-              <div className="flex-1 min-h-0 overflow-y-auto pr-1">
+              <div key={drawerTab} className="flex-1 min-h-0 overflow-y-auto pr-1">
                 {drawerTab === 'episodes' && (
                   <div className="flex flex-col gap-5">
                     <div
@@ -1190,13 +1254,23 @@ export const UnifiedPlayer: React.FC<UnifiedPlayerProps> = ({
                   </div>
                 )}
 
-                {drawerTab === 'recommend' && (
+                {(drawerTab === 'recommend' || showSeasons) && (
                   <div className="flex flex-col gap-3">
-                    {recommendedDramas.map((item) => (
+                    {showSeasons && (
+                      <div className="empty:hidden py-5 text-center text-xs text-ink-muted" role="status">
+                        {seasons.status === 'loading' && '正在查找其他季…'}
+                        {(seasons.status === 'error' || seasons.status === 'missing') && (
+                          <button className="rounded-xl bg-subtle px-4 py-2 text-ink" onClick={seasons.retry}>加载失败，点击重试</button>
+                        )}
+                        {(seasons.status === 'ready' || seasons.status === 'idle') && !seasons.dramas.length && '暂无其他可播放的季'}
+                      </div>
+                    )}
+                    {(showSeasons ? seasons.dramas : recommendedDramas).map((item) => (
                       <div
                         key={item.id}
                         onClick={() => {
                           setSlideDirection(1);
+                          if (showSeasons) setDrawerTab('episodes');
                           onSelectDrama(item.id, preferredEpisode(item, history[item.id]?.episode ?? 1) ?? 1);
                         }}
                         className="group/rec flex gap-3 rounded-2xl bg-subtle hover-bg-subtle p-2.5 transition-all cursor-pointer"
@@ -1214,8 +1288,9 @@ export const UnifiedPlayer: React.FC<UnifiedPlayerProps> = ({
                             <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-ink-secondary">
                               <Flame className="h-3 w-3 text-accent-mist" />
                               <span>{item.playCount !== undefined ? item.heat+'次播放' : item.heat}</span>
-                              <span>·</span>
-                              <span>{item.genres[0]}</span>
+                              {showSeasons && item.seasonNumber ? (
+                                <span>· 第 {item.seasonNumber} 季</span>
+                              ) : item.genres[0] && <span>· {item.genres[0]}</span>}
                             </div>
                           </div>
                           <span className="text-[11px] text-ink-muted">
@@ -1224,10 +1299,10 @@ export const UnifiedPlayer: React.FC<UnifiedPlayerProps> = ({
                         </div>
                       </div>
                     ))}
-                    {moreRecommendations && <button type="button" className="rounded-xl bg-subtle py-3 text-xs text-ink" onClick={moreRecommendations}>
+                    {!showSeasons && feedStatus !== 'loading' && moreRecommendations && <button type="button" className="rounded-xl bg-subtle py-3 text-xs text-ink" onClick={moreRecommendations}>
                       {feedStatus === 'error' ? '加载失败，重试' : '更多推荐'}
                     </button>}
-                    {feedStatus === 'loading' && <span className="text-xs text-ink-muted">加载中…</span>}
+                    {!showSeasons && feedStatus === 'loading' && <span className="text-xs text-ink-muted">加载中…</span>}
                   </div>
                 )}
               </div>

@@ -60,7 +60,11 @@ export async function loadCatalog({coverOrigins,coreUrl,coreTimeoutMs}={}) {
       if(!/^\d{1,25}$/.test(id)||!/^[1-9]\d{0,3}$/.test(ep)){
         send(res,400,{ok:false,error:'剧集编号无效'});return true;
       }
-      await playback(req,res,id,ep,op);
+      const quality=searchParams.get('q')??'1080p';
+      if(op==='stream'&&!['1080p','720p'].includes(quality)){
+        send(res,400,{ok:false,error:'不支持的清晰度'});return true;
+      }
+      await playback(req,res,id,ep,op,quality);
       return true;
     }
     try{

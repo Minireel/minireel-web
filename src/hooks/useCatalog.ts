@@ -1,5 +1,5 @@
 /// <reference types="vite/client" />
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { DRAMAS, HOT_SEARCHES, type Drama } from '../data/dramas';
 import { api, ApiError } from '../api/http';
 
@@ -36,7 +36,7 @@ export function useCatalogSuggestions(query = '', enabled = true) {
 export type CatalogReply = { ok: true; provider: 'core'; dramas: Drama[]; more?: boolean; next?: number };
 type LoadState = { session: string; dramas: Drama[]; provider: CatalogProvider | null; next?:number; status: 'ready' | 'error' };
 
-export function catalogPath(resource: 'creators' | 'reviews' | 'related' | 'suggestions' | 'library' | 'recommendations' | 'ranks' | 'category-options' | 'category' | 'search' | 'detail',
+export function catalogPath(resource: 'seasons' | 'creators' | 'reviews' | 'related' | 'suggestions' | 'library' | 'recommendations' | 'ranks' | 'category-options' | 'category' | 'search' | 'detail',
   params: Record<string, string | number | undefined> = {}) {
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) if (value !== undefined && value !== '') query.set(key, String(value));
@@ -163,4 +163,69 @@ export function usePagedCatalog(path: string | null) {
     previous: offsets.length>1 ? () => setState({path,offsets:offsets.slice(0,-1)}) : undefined,
     forward: page.more && next !== undefined && next>offset ? () => setState({path,offsets:[...offsets,next]}) : undefined,
   };
+}
+
+
+// The player and the recommendation drawer share one ordered feed.
+export function useRecommendationFeed(catalog: ReturnType<typeof useLoadCatalog>) {
+  const {session, provider, remember} = catalog;
+  const [feed, setFeed] = useState<{
+    session: string; rows: Drama[]; next?: number; exhausted: boolean;
+  }>();
+  const [status, setStatus] = useState<LoadStatus>('idle');
+  const active = useRef<AbortController | null>(null);
+  useEffect(() => {
+    setFeed(undefined);
+    setStatus('idle');
+    return () => {
+      active.current?.abort();
+      active.current = null;
+    };
+  }, [session]);
+
+  const current = feed?.session === session ? feed : undefined;
+  const dramas = current?.rows ?? catalog.dramas;
+  const next = current ? current.next : catalog.next;
+  const load = useCallback(async () => {
+    if (!session || active.current || !dramas.length) return;
+    const wire = new AbortController();
+    active.current = wire;
+    setStatus('loading');
+    try {
+      const rows = new Map(dramas.map(d => [d.id, d]));
+      const filterIds = dramas.slice(-60).map(d => d.id).reverse().join(',');
+      let offset = next ?? 0;
+      // Skip duplicate-only pages, but don't loop forever on a stale feed.
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const path = catalogPath('recommendations', {offset, filterIds});
+        let page: CatalogReply;
+        try {
+          page = await api<CatalogReply>(path, {signal: wire.signal});
+        } catch (error) {
+          if (offset && error instanceof ApiError && error.status === 400) {
+            offset = 0; // The server's short-lived continuation expired during playback.
+            continue;
+          }
+          throw error;
+        }
+        if (wire.signal.aborted) return;
+        const fresh = page.dramas.filter(validDrama).filter(d => !rows.has(d.id));
+        for (const drama of fresh) rows.set(drama.id, drama);
+        const following = page.more && page.next && page.next > offset ? page.next : undefined;
+        if (fresh.length || (!following && !offset) || attempt === 2) {
+          remember(fresh);
+          setFeed({session, rows: [...rows.values()], next: following, exhausted: !fresh.length && !following});
+          setStatus('ready');
+          return;
+        }
+        offset = following ?? 0;
+      }
+      if (!wire.signal.aborted) setStatus('error');
+    } catch {
+      if (!wire.signal.aborted) setStatus('error');
+    } finally {
+      if (active.current === wire) active.current = null;
+    }
+  }, [session, dramas, next, remember]);
+  return {dramas, status, load: provider === 'core' && !current?.exhausted ? load : undefined};
 }

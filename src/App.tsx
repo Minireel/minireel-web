@@ -2,7 +2,7 @@ import React, { useState, useCallback, useMemo, useRef, useEffect } from 'react'
 import { AnimatePresence, motion } from 'framer-motion';
 import { ShieldAlert } from 'lucide-react';
 import { CatalogContext, CatalogRuntimeContext, catalogPath, canPlayEpisode, preferredEpisode,
-  useCoreCatalogPage, useLoadCatalog, useRemoteCatalog } from './hooks/useCatalog';
+  useRecommendationFeed, useLoadCatalog, useRemoteCatalog } from './hooks/useCatalog';
 import type { Drama } from './data/dramas';
 import { useCinemaState } from './hooks/useCinemaState';
 import { usePlatformStore } from './hooks/usePlatformStore';
@@ -98,13 +98,7 @@ export function App() {
   } = useCinemaState(currentUser?.id ?? null);
 
   const catalog = useLoadCatalog(!isAdminRoute && cinemaReady ? currentUser?.id ?? null : null);
-  const [feed, setFeed] = useState<{session:string|null; offset:number; rows:Drama[]}>();
-  const currentFeed = feed?.session === catalog.session ? feed : undefined;
-  const moreFeed = useCoreCatalogPage(currentFeed ? catalogPath('recommendations',{offset:currentFeed.offset}) : null, catalog);
-  const dramas = useMemo(() => currentFeed
-    ? Array.from(new Map([...currentFeed.rows,...moreFeed.dramas].map(d=>[d.id,d])).values())
-    : catalog.dramas, [currentFeed, moreFeed.dramas, catalog.dramas]);
-  const nextFeed = currentFeed ? moreFeed.next : catalog.next;
+  const {dramas, status: feedStatus, load: loadMore} = useRecommendationFeed(catalog);
 
   const [route, setRoute] = useState<ViewRoute>({ type: 'tab', tab: 'recommend' });
   const [recommendDramaId, setRecommendDramaId] = useState<string>('');
@@ -451,9 +445,9 @@ export function App() {
                 history={history}
                 onRecordProgress={recordProgress}
                 customComments={customComments[activePlayerDrama.id] ?? []}
-                feedStatus={moreFeed.status}
-                moreRecommendations={moreFeed.status === 'error' ? moreFeed.retry :
-                  nextFeed && dramas.length < 300 ? () => setFeed({session:catalog.session,offset:nextFeed,rows:dramas}) : undefined}
+                homeFeed={route.type === 'tab'}
+                feedStatus={feedStatus}
+                moreRecommendations={loadMore}
                 onToast={showToast}
               />
             </motion.div>

@@ -1,3 +1,4 @@
+import { QUALITIES } from '../data/coreMedia';
 import { canPlayEpisode, catalogPath, isDesignPreview, preferredEpisode, useCatalogDramas, useCoreCatalogPage } from '../hooks/useCatalog';
 import React, { useState, useMemo } from 'react';
 import { motion } from 'framer-motion';
@@ -444,7 +445,7 @@ export const MineView: React.FC<MineViewProps> = ({
               <p className="mt-1 text-xs text-ink-muted">进入播放页时自动优先选择的清晰度档位</p>
             </div>
             <div className="flex items-center gap-2">
-              {(['4K 臻彩', '1080P', '720P'] as const).map((q) => (
+              {QUALITIES.map((q) => (
                 <button
                   key={q}
                   onClick={() => {

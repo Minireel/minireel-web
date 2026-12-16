@@ -26,7 +26,7 @@ export function createCorePlayback(coreUrl) {
       throw e;
     }
   }
-  return async function serve(req,res,id,episode,op){
+  return async function serve(req,res,id,episode,op,quality){
     const abort=new AbortController();
     res.once('close',()=>abort.abort());
     res.setHeader('cache-control','private, no-store');
@@ -62,7 +62,7 @@ export function createCorePlayback(coreUrl) {
       const timer=setTimeout(()=>abort.abort(),30000);
       let upstream;
       try{
-        upstream=await fetch(new URL('/media/'+vid+'.mp4?q=1080p&online=1',coreUrl),{
+        upstream=await fetch(new URL('/media/'+vid+'.mp4?q='+quality+'&online=1',coreUrl),{
           redirect:'error',signal:abort.signal,
           headers:{'accept-encoding':'identity',...(range?{range}:{})}
         });

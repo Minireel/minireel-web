@@ -191,6 +191,11 @@ test('Core playback requires login, resolves episode numbers and preserves range
   assert.equal(res.headers.get('content-range'),'bytes 2-4/8');
   assert.equal(await res.text(),'cde');
   assert.equal(app.calls.at(-1),'/media/9102.mp4?q=1080p&online=1');
+  const hd=await fetch(origin+stream+'&q=720p',{headers:{cookie,range:'bytes=3-5'}});
+  assert.equal(hd.status,206);
+  assert.equal(await hd.text(),'def');
+  assert.equal(app.calls.at(-1),'/media/9102.mp4?q=720p&online=1');
+  await request(stream+'&q=invalid',{cookie,status:400});
   assert.equal(app.calls.filter(x=>x==='detail').length,1);
   assert.equal((await fetch(origin+stream+'9',{headers:{cookie}})).status,404);
 });

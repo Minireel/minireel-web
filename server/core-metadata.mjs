@@ -1,5 +1,5 @@
 // Narrow metadata-only adapter. No raw RPC, media URLs, user credentials or upstream session tokens are exposed.
-const allowed = new Set(['celebrity.list','comments','comments.replies','related.works','search.hot','suggest','home','foryou','rank','category.options','category.list','search','book.multi_detail']);
+const allowed = new Set(['seasons','celebrity.list','comments','comments.replies','related.works','search.hot','suggest','home','foryou','rank','category.options','category.list','search','book.multi_detail']);
 const safeToken = /^[A-Za-z0-9_:-]{1,100}$/;
 const displayId = /^[\w-]{1,100}$/;
 const entityId = /^\d{1,25}$/;
@@ -130,7 +130,7 @@ export function createCoreMetadata({coreUrl, normalizeDrama, coverURL, timeoutMs
     if(pending.size>=6)throw upstream();
     const promise=(async()=>{
       try{
-        const result=shape(await rpc(action,params));
+        const result=await shape(await rpc(action,params));
         cache.delete(key);cache.set(key,{value:result,expires:Date.now()+ttl});bound(cache,120);
         return result;
       }catch(e){if(e.code===404)throw e;throw upstream();}
@@ -164,8 +164,10 @@ export function createCoreMetadata({coreUrl, normalizeDrama, coverURL, timeoutMs
     }
     if(pathname==='/api/catalog/recommendations'){
       const offset=numberParam(qs,'offset',0,100000),channel=enumParam(qs,'channel','16',new Set(['16','36','39'])),prefix='feed:'+channel;
+      const filterIds=qs.get('filterIds');
+      if(filterIds&&!/^\d{1,25}(,\d{1,25}){0,59}$/.test(filterIds))throw bad();
       const {session,cell}=cursor(prefix,offset);
-      return cached('foryou',{channel,offset,cell,session},data=>page(data.page,data,offset,prefix));
+      return cached('foryou',{channel,offset,cell,session,...(filterIds?{filterIds}:{})},data=>page(data.page,data,offset,prefix));
     }
     if(pathname==='/api/catalog/ranks'){
       const offset=numberParam(qs,'offset',0,100000);
@@ -217,6 +219,41 @@ export function createCoreMetadata({coreUrl, normalizeDrama, coverURL, timeoutMs
         const next=count(data.next_offset);
         return {reviews,total:count(data.total),...(data.has_more&&next>offset&&next<=100000?{next}:{})};
       },60_000);
+    }
+    if(pathname==='/api/catalog/seasons'){
+      const id=qs.get('id');
+      if(!entityId.test(id))throw bad();
+      return cached('seasons',{id,quick:true},async data=>{
+        if(!Array.isArray(data.items))throw upstream();
+        const rows=new Map();
+        for(const item of data.items){
+          if(typeof item?.id!=='string'||!entityId.test(item.id)||item.id===id||item.current||item.upcoming
+            ||item.episodes===0||rows.has(item.id))continue;
+          rows.set(item.id,item);
+          if(rows.size===60)break;
+        }
+        // Quick season entries may only identify the season and its episode count.
+        const missing=[...rows.values()].filter(x=>!x.title||!x.cover||!(x.episodes>0)).map(x=>x.id);
+        while(missing.length){
+          const ids=missing.splice(0,20);
+          const brief=await rpc('book.multi_detail',{ids}).catch(error=>{
+            if(ids.some(id=>!rows.get(id).title||!rows.get(id).episodes))throw error;
+            return {items:[]};
+          });
+          for(const info of list(brief.items)){
+            if(!ids.includes(info?.id))continue;
+            const row=rows.get(info.id);
+            rows.set(info.id,{...info,...row,title:row.title||info.title,cover:row.cover||info.cover});
+          }
+        }
+        const items=[...rows.values()].sort((a,b)=>a.number-b.number);
+        const result=page({items},data,0);
+        for(const drama of result.dramas){
+          const number=rows.get(drama.id).number;
+          if(Number.isSafeInteger(number)&&number>0)drama.seasonNumber=number;
+        }
+        return result;
+      },180_000);
     }
     if(pathname==='/api/catalog/related'){
       const id=qs.get('id');

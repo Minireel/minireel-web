@@ -1,3 +1,4 @@
+import { preferredQuality, type Quality } from '../data/coreMedia';
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { DramaComment } from '../data/dramas';
 import { api, apiErrorMessage, DEMO_MODE } from '../api/http';
@@ -21,7 +22,7 @@ export interface CinemaPrefs {
   dmOpacity: number;
   ambientGlow: boolean;
   playbackRate: number;
-  quality: '4K 臻彩' | '1080P' | '720P';
+  quality: Quality;
   volume: number;
   muted: boolean;
 }
@@ -95,7 +96,7 @@ function loadStore(): CinemaStore {
       history: parsed.history ?? DEFAULT_STORE.history,
       favorites: parsed.favorites ?? DEFAULT_STORE.favorites,
       liked: parsed.liked ?? DEFAULT_STORE.liked,
-      prefs: { ...DEFAULT_STORE.prefs, ...(parsed.prefs ?? {}) },
+      prefs: { ...DEFAULT_STORE.prefs, ...(parsed.prefs ?? {}), quality: preferredQuality(parsed.prefs?.quality) },
       customComments: parsed.customComments ?? {},
     };
   } catch {
@@ -154,7 +155,7 @@ export function useCinemaState(userId: string | null) {
             scope: userId,
             store: {
               history: remote.history, favorites: remote.favorites, liked: remote.liked,
-              prefs: {...DEFAULT_STORE.prefs, ...remote.prefs}, customComments: {},
+              prefs: {...DEFAULT_STORE.prefs, ...remote.prefs, quality: preferredQuality(remote.prefs?.quality)}, customComments: {},
             },
           });
         }).catch((error) => {
