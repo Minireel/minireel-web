@@ -1,0 +1,15 @@
+.git
+.github
+node_modules
+dist
+data
+.minireel
+frontend-design
+*.zip
+*.tar.gz
+.env*
+deploy/*.pem
+__pycache__
+seed
+release
+**/__pycache__

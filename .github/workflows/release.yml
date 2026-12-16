@@ -1,0 +1,84 @@
+name: Linux Docker
+on:
+  push:
+    branches: [main]
+    tags: ['v*.*.*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.28.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install cryptography
+      - if: startsWith(github.ref, 'refs/tags/')
+        run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
+      - run: pnpm install --frozen-lockfile --ignore-scripts && pnpm build && pnpm test && node --test scripts/test-production.mjs
+      - run: python deploy/test_packages.py
+      - run: docker build -t minireel:check .
+      - name: Smoke test Linux container with real Core
+        run: |
+          docker run -d --name smoke --read-only --tmpfs /tmp --cap-drop ALL -p 127.0.0.1:8787:8787 -e MINIREEL_ADMIN_USER=admin -e MINIREEL_ADMIN_PASSWORD="$(openssl rand -hex 24)" minireel:check
+          curl --retry 20 --retry-connrefused --retry-all-errors --retry-delay 1 -fsS http://127.0.0.1:8787/admin -o /dev/null || { docker logs smoke; exit 1; }
+          docker exec smoke curl -fsS http://127.0.0.1:8780/api/capabilities -o /dev/null
+          docker rm -fv smoke
+      - name: Sign release ZIPs
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          MINIREEL_RELEASE_KEY: ${{ secrets.MINIREEL_RELEASE_KEY }}
+        run: |
+          python deploy/build.py web
+          python deploy/build.py core amd64
+          python deploy/build.py core arm64
+          cp compose.yaml deploy/DOCKER.md deploy/release.pub release/
+          sed "s/^MINIREEL_VERSION=.*/MINIREEL_VERSION=$GITHUB_REF_NAME/" .env.example > release/env.example
+          cd release && sha256sum * > SHA256SUMS.txt
+      - if: startsWith(github.ref, 'refs/tags/')
+        uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: release/
+  publish:
+    needs: verify
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: release
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/minireel/minireel-web:${{ github.ref_name }}
+            ghcr.io/minireel/minireel-web:latest
+      - name: Publish release after both images are pushed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" release/* --verify-tag --title "MiniReel Web $GITHUB_REF_NAME" --notes-file deploy/RELEASE.md
